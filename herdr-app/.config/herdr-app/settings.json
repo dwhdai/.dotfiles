@@ -1,7 +1,9 @@
 {
   "zoom": 0.9,
   "sounds": {
-    "enabled": true
+    "enabled": true,
+    "done": "sounds/soft-done.mp3",
+    "blocked": "sounds/soft-blocked.mp3"
   },
   "font_ligatures": false,
   "ui_font": "JetBrains Mono",
