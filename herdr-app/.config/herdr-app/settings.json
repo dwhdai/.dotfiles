@@ -1,5 +1,6 @@
 {
   "zoom": 0.9,
+  "font_size": 16,
   "sounds": {
     "enabled": true
   },
