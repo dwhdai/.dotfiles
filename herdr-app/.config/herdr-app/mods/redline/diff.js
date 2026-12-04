@@ -12,6 +12,21 @@ import { councilTask } from "./launcher.js";
 const FONT = () => Number(settings().font_size) || 14;
 const ROW = () => Math.round(FONT() * 1.75);
 const CH = () => FONT() * 0.61;
+// The columns left of a line's text: marker, old and new line numbers, the +/- sign.
+const GUTTER = () => 18 + 2 * (5 * CH() + 6) + Math.ceil(CH() * 2);
+// Wrap mode draws tabs as four spaces, so a line's width is its length.
+const TAB = "    ";
+// Where a line of `cols` columns breaks: after the last space in a line's second half,
+// else hard at the edge.
+const breaks = (s, cols) => {
+  const out = [];
+  for (let i = 0; s.length - i > cols;) {
+    let b = i + cols;
+    for (let j = b; j > i + (cols >> 1); j--) if (s[j - 1] === " ") { b = j; break; }
+    out.push(b); i = b;
+  }
+  return out;
+};
 const ago = (t) => {
   const s = (Date.now() - t) / 1000;
   return !t ? "" : s < 3600 ? `${Math.max(1, Math.round(s / 60))}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
@@ -36,6 +51,9 @@ export class Review {
     this.threads = []; this.drafts = []; this.reviewing = false;
     this.event = "COMMENT";
     this.full = false;          // whole file instead of hunks
+    this.wrap = shared("redline.wrap") === true; // wrap long lines (kept across reviews)
+    this.diffW = 0; this.diffPx = 0; // the diff area's width: in the px .w() takes, and as measured
+    this.scale = 0;             // on_size_change px per .w() px, from the 240-wide file list
     this.findings = [];         // the council's, from props.findings
     this.showFindings = false;
     this.replyTo = null; this.editing = null; this.fromFinding = null;
@@ -478,29 +496,72 @@ export class Review {
   }
 
   // A line's text in colour (tokens cached on the row).
-  code(x, t) {
-    x.tokens ??= tokens(x.text, langOf(this.open));
+  code(toks, t) {
     const color = { kw: t.ansi5, str: t.ansi2, num: t.ansi3, com: t.dim };
     return h_flex().flex_1().min_w(0).whitespace_nowrap()
-      .children(x.tokens.map((k) => div().flex_none().whitespace_nowrap().when(Boolean(k.kind), (e) => e.text_color(color[k.kind])).child(k.text)));
+      .children(toks.map((k) => div().flex_none().whitespace_nowrap().when(Boolean(k.kind), (e) => e.text_color(color[k.kind])).child(k.text)));
   }
 
-  row(x, i, t, marks) {
+  // ---- wrap ----
+
+  // How many characters fit beside the gutter, or 0 while the width isn't known yet.
+  wrapCols() {
+    if (!this.wrap || !this.diffW) return 0;
+    return Math.max(20, Math.floor((this.diffW - GUTTER() - 16) / CH()));
+  }
+
+  breaksOf(x, cols) {
+    if (x.wrapCols !== cols) { x.wrapCols = cols; x.breaks = breaks(x.text.replaceAll("\t", TAB), cols); }
+    return x.breaks;
+  }
+
+  // Each row's height when wrapped: one ROW per screen line (cached per file and width).
+  rowSizes(cols) {
+    const c = this.sizeCache;
+    if (c?.rows !== this.rows || c.cols !== cols || c.row !== ROW())
+      this.sizeCache = { rows: this.rows, cols, row: ROW(), sizes: this.rows.map((x) => (x.kind === "@" ? 1 : this.breaksOf(x, cols).length + 1) * ROW()) };
+    return this.sizeCache.sizes;
+  }
+
+  // A row's tokens split into screen lines at its breaks.
+  wrapped(x, cols) {
+    const br = this.breaksOf(x, cols);
+    const lines = [[]];
+    let at = 0, b = 0;
+    for (const k of x.tokens) {
+      let text = k.text.replaceAll("\t", TAB);
+      while (text) {
+        const room = b < br.length ? br[b] - at : Infinity;
+        if (room <= 0) { lines.push([]); b++; continue; }
+        const part = text.slice(0, room);
+        lines[lines.length - 1].push({ kind: k.kind, text: part });
+        at += part.length; text = text.slice(part.length);
+      }
+    }
+    return lines;
+  }
+
+  row(x, i, t, marks, cols) {
     const sel = this.sel && i >= this.sel.from && i <= this.sel.to;
     if (x.kind === "@") return div().w_full().h(ROW()).flex_none().px(12).truncate().bg(t.raised).text_color(t.dim).child(x.text);
+    x.tokens ??= tokens(x.text, langOf(this.open));
     const m = keysOf(x).map((k) => marks.get(k)).find(Boolean);
     const outside = this.commentable && !keysOf(x).some((k) => this.commentable.has(k));
-    return h_flex().w_full().h(ROW()).flex_none().cursor_pointer()
+    // The gutter shows on a row's first screen line only.
+    const line = (toks, first) => h_flex().w_full().h(ROW()).flex_none()
+      .child(div().w(18).flex_none().text_center().text_color(m?.drafts ? t.accent : m?.findings ? t.ansi5 : t.muted)
+        .child(first && m ? (m.drafts ? "●" : m.threads ? "◆" : "✦") : ""))
+      .child(div().w(5 * CH() + 6).flex_none().pr(6).text_right().text_color(t.dim).child(!first || x.old == null ? "" : String(x.old)))
+      .child(div().w(5 * CH() + 6).flex_none().pr(6).text_right().text_color(t.dim).child(!first || x.new == null ? "" : String(x.new)))
+      .child(div().w(Math.ceil(CH() * 2)).flex_none().text_color(x.kind === "+" ? t.ansi2 : x.kind === "-" ? t.ansi1 : t.dim).child(!first || x.kind === " " ? "" : x.kind))
+      .child(this.code(toks, t));
+    const lines = cols ? this.wrapped(x, cols) : [x.tokens];
+    return v_flex().w_full().h(lines.length * ROW()).flex_none().cursor_pointer()
       .when(x.kind === "+", (e) => e.bg(t.ansi2 + "18")).when(x.kind === "-", (e) => e.bg(t.ansi1 + "18"))
       .when(sel, (e) => e.bg(t.selection))
       .hover((s) => s.bg(t.hover))
       .when(Boolean(outside), (e) => e.opacity(0.75))
-      .child(div().w(18).flex_none().text_center().text_color(m?.drafts ? t.accent : m?.findings ? t.ansi5 : t.muted)
-        .child(m ? (m.drafts ? "●" : m.threads ? "◆" : "✦") : ""))
-      .child(div().w(5 * CH() + 6).flex_none().pr(6).text_right().text_color(t.dim).child(x.old == null ? "" : String(x.old)))
-      .child(div().w(5 * CH() + 6).flex_none().pr(6).text_right().text_color(t.dim).child(x.new == null ? "" : String(x.new)))
-      .child(div().w(Math.ceil(CH() * 2)).flex_none().text_color(x.kind === "+" ? t.ansi2 : x.kind === "-" ? t.ansi1 : t.dim).child(x.kind === " " ? "" : x.kind))
-      .child(this.code(x, t));
+      .children(lines.map((toks, k) => line(toks, k === 0)));
   }
 
   submitMenu(t) {
@@ -681,6 +742,13 @@ export class Review {
       .when(Boolean(r.url), (e) => e.child(this.button(t, "rv-web", "Open ↗", () => this.openUrl())));
 
     const files = v_flex().id("rv-files").w(240).h_full().flex_none().min_h(0).overflow_y_scrollbar().p(6).gap(1).border_r(1).border_color(t.border)
+      // Its known 240 tells what on_size_change's px are worth (zoom), for the wrap width.
+      .on_size_change((size, cx) => {
+        const s = size.width / 240;
+        if (Math.abs(s - this.scale) < 0.001) return;
+        this.scale = s;
+        if (this.wrap) cx.notify();
+      })
       .children(this.files.flatMap((f, i) => {
         const name = f.path.split("/").pop(), nd = draftFiles.get(f.path), nt = threadFiles.get(f.path);
         // ponytail (local patch): a folder header whenever the folder changes (git lists files
@@ -702,6 +770,8 @@ export class Review {
       .when(!this.files.length, (e) => e.child(div().p(8).text_size(12).text_color(t.dim)
         .child(this.error ?? (this.loading ? "Loading…" : "No changes against the target"))));
 
+    this.diffW = this.diffPx && this.scale ? this.diffPx / this.scale : 0;
+    const cols = this.wrapCols();
     const diff = v_flex().flex_1().h_full().min_w(0).min_h(0)
       .child(h_flex().h(28).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border).text_size(11.5).text_color(t.muted)
         .child(div().flex_1().min_w(0).truncate().child(this.file(this.open)?.oldPath ? `${this.file(this.open).oldPath} → ${this.open}` : (this.open ?? "")))
@@ -713,12 +783,20 @@ export class Review {
             if (path) cx.spawn(async (cx) => { try { await this.load(path); } catch (e) { this.error = msg(e); } cx.notify(); });
             cx.notify();
           })
-          .child(this.full ? "✓ Full file" : "Full file")))
-      .child(div().flex_1().min_h(0).relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(FONT())
-        .child(div().id("rv-diff-x").size_full().overflow_x_scrollbar()
-          .child(div().w_full().min_w(this.width ?? 300).h_full()
-            .child(v_virtual_list("rv-diff", this.rows.length, ROW(), (i) => String(i),
-              (range) => this.rows.slice(range.start, range.end).map((x, k) => this.row(x, range.start + k, t, marks)))
+          .child(this.full ? "✓ Full file" : "Full file"))
+        .child(div().id("rv-wrap").flex_none().px(8).py(1).rounded(5).border_1().border_color(this.wrap ? t.accent : t.border)
+          .text_color(this.wrap ? t.accent : t.muted).cursor_pointer().tooltip("Wrap long lines instead of scrolling sideways")
+          .on_click((_e, cx) => { this.wrap = !this.wrap; setShared("redline.wrap", this.wrap); cx.notify(); })
+          .child(this.wrap ? "✓ Wrap" : "Wrap")))
+      .child(div().id("rv-diff-box").flex_1().min_h(0).relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(FONT())
+        .on_size_change((size, cx) => {
+          this.diffPx = size.width;
+          if (this.wrap) cx.notify();
+        })
+        .child(div().id("rv-diff-x").size_full().when(!cols, (e) => e.overflow_x_scrollbar())
+          .child(div().w_full().when(!cols, (e) => e.min_w(this.width ?? 300)).h_full()
+            .child(v_virtual_list("rv-diff", this.rows.length, cols ? this.rowSizes(cols) : ROW(), (i) => String(i),
+              (range) => this.rows.slice(range.start, range.end).map((x, k) => this.row(x, range.start + k, t, marks, cols)))
               .on_item_click((key, cx) => this.select(Number(key), this.shift, cx)).size_full())))
         .child(Scrollbar.vertical("rv-diff").viewport_from_layout().absolute().inset_0()))
       .when(this.showFindings && this.findings.length > 0, (e) => e.child(this.findingsPanel(t)))
