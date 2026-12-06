@@ -33,7 +33,6 @@ for i = 1, 9 do
 end
 
 rex.bind("cmd+n", "session.new")
-rex.bind("ctrl+n", "session.new")
 rex.bind("shift+f2", "session.rename")
 for i = 1, 9 do
   rex.bind("ctrl+[Digit" .. i .. "]", "session_goto", { index = i })
