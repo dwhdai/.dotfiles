@@ -23,6 +23,8 @@ herdr-app/.config/herdr-app/mods/*
 !herdr-app/.config/herdr-app/mods/prefix/
 !herdr-app/.config/herdr-app/mods/redline/
 !herdr-app/.config/herdr-app/mods/spaces-bar/
+!herdr-app/.config/herdr-app/mods/status-bar/
+!herdr-app/.config/herdr-app/mods/todo/
 # written by the app into every mod folder
 herdr-app/.config/herdr-app/mods/*/*.d.ts
 herdr-app/.config/herdr-app/mods/*/jsconfig.json
