@@ -15,17 +15,10 @@
     "refreshInterval": 10
   },
   "enabledPlugins": {
-    "caveman@caveman": true,
     "typescript-lsp@claude-plugins-official": true,
     "mattpocock-skills@mattpocock": true
   },
   "extraKnownMarketplaces": {
-    "caveman": {
-      "source": {
-        "source": "github",
-        "repo": "JuliusBrussee/caveman"
-      }
-    },
     "mattpocock": {
       "source": {
         "source": "github",
