@@ -36,10 +36,6 @@ url = "https://mcp.notion.com/mcp"
 [mcp_servers.notion.tools.notion-update-page]
 approval_mode = "approve"
 
-[marketplaces.caveman]
-source_type = "git"
-source = "https://github.com/JuliusBrussee/caveman.git"
-
 [marketplaces.openai-bundled]
 source_type = "local"
 source = "/Users/david/.codex/.tmp/bundled-marketplaces/openai-bundled"
@@ -48,9 +44,6 @@ source = "/Users/david/.codex/.tmp/bundled-marketplaces/openai-bundled"
 enabled = true
 
 [plugins."notion@openai-api-curated"]
-enabled = true
-
-[plugins."caveman@caveman"]
 enabled = true
 
 [desktop]
