@@ -23,10 +23,9 @@ cask "claude-code"
 cask "codex"
 cask "stats"
 cask "claude"
-cask "stats"
 cask "orbstack"
 cask "ngrok"
-cask "notion"
+cask "bluesnooze"
 
 # Brews
 brew "curl"
