@@ -66,10 +66,10 @@ preset = 'qwerty'
 [gaps]
 inner.horizontal = 10
 inner.vertical =   10
-outer.left =       10
+outer.left =       [{ monitor.'LG ULTRAWIDE' = 200 }, 10]
 outer.bottom =     5
 outer.top =        5
-outer.right =      10
+outer.right =      [{ monitor.'LG ULTRAWIDE' = 200 }, 10]
 
 # 'main' binding mode declaration
 # See: https://nikitabobko.github.io/AeroSpace/guide#binding-modes
