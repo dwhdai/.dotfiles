@@ -1,8 +1,15 @@
 // A todo list, kept as a Markdown checklist in the Obsidian vault
-// (~/Documents/ht-vault/daily_standup.md), one line per task:
+// (~/Documents/ht-vault/todo_list.md), one line per task:
 //
-//   - [ ] Task name | created: 2026-12-07 11:20
-//   - [x] Task name | created: 2026-12-07 11:20 | completed: 2026-12-07 11:45
+//   - [ ] Backlog task | created: 2026-12-07 11:20
+//   - [ ] In-progress task | created: 2026-12-07 11:20 | started: 2026-12-07 11:30
+//   - [x] Done task | created: 2026-12-07 11:20 | started: 2026-12-07 11:30 | completed: 2026-12-07 11:45
+//
+// "started" is when the task was moved to In progress, and is what marks an
+// open task as in progress (Obsidian draws any other checkbox mark as ticked);
+// a task moved back to the backlog loses it.
+//
+// Drag a task between the In progress and Backlog sections to move it.
 //
 // The file is the only store: every change reads it fresh, edits that one
 // line and writes it back, so edits made in Obsidian are kept, as are any
@@ -13,9 +20,9 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { theme, props, closeOverlay, home, readTextFile, writeTextFile, notify, checking } from "herdr";
 
-const FILE = () => `${home()}/Documents/ht-vault/daily_standup.md`;
-const HEADER = "# Daily standup\n\n";
-const TASK = /^- \[( |x|X)\] (.*?)(?: \| created: ([^|]*?))?(?: \| completed: ([^|]*?))?\s*$/;
+const FILE = () => `${home()}/Documents/ht-vault/todo_list.md`;
+const HEADER = "# Todo list\n\n";
+const TASK = /^- \[( |x|X|\/)\] (.*?)(?: \| created: ([^|]*?))?(?: \| started: ([^|]*?))?(?: \| completed: ([^|]*?))?\s*$/;
 
 const pad = (n) => String(n).padStart(2, "0");
 const day = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -30,12 +37,17 @@ function short(time) {
 
 function parse(line) {
   const m = TASK.exec(line);
-  return m ? { done: m[1] !== " ", name: m[2], created: m[3] ?? "", completed: m[4] ?? "" } : null;
+  if (!m) return null;
+  const done = m[1] === "x" || m[1] === "X";
+  // "[/]" is how in-progress tasks were first written; read it as started.
+  const started = m[4] ?? (m[1] === "/" ? m[3] || stamp(new Date()) : "");
+  return { done, doing: !done && !!started, name: m[2], created: m[3] ?? "", started, completed: m[5] ?? "" };
 }
 
 function format(task) {
   return `- [${task.done ? "x" : " "}] ${task.name}`
     + (task.created ? ` | created: ${task.created}` : "")
+    + (task.started ? ` | started: ${task.started}` : "")
     + (task.done && task.completed ? ` | completed: ${task.completed}` : "");
 }
 
@@ -46,6 +58,8 @@ export default class Todo extends View {
     this.tasks = [];
     this.showDone = false;
     this.editing = null; // { task, input } while a name is being edited
+    this.drag = null; // { task, y, moved, over } while a row is pressed or dragged
+    this.dragged = false; // the last press ended as a drag, so it is not a click
     this.input = InputState.new({ placeholder: "Add a task…" });
     this.input.on("submit", (_e, cx) => {
       const name = this.input.value().trim().replaceAll("|", "/");
@@ -107,13 +121,27 @@ export default class Todo extends View {
   toggle(cx, task) {
     this.edit(cx, task, (lines, at) => {
       const done = !task.done;
-      lines[at] = format({ ...task, done, completed: done ? stamp(new Date()) : "" });
+      lines[at] = format({ ...task, done, started: done ? task.started : "", completed: done ? stamp(new Date()) : "" });
     });
+  }
+
+  // Dragging: a press on a row arms it, moving a few pixels starts the drag,
+  // and releasing over a section moves the task there.
+  drop(cx, doing) {
+    const drag = this.drag;
+    this.drag = null;
+    if (!drag?.moved) return;
+    this.dragged = true;
+    if (drag.task.doing !== doing) {
+      this.edit(cx, drag.task, (lines, at) => { lines[at] = format({ ...drag.task, doing, started: doing ? stamp(new Date()) : "" }); });
+    }
+    cx.notify();
   }
 
   // Click a task's name to edit it in place: Enter or clicking away saves,
   // Esc keeps the old name.
   rename(cx, task) {
+    if (this.drag?.moved || this.dragged) return; // the release that ends a drag
     this.finish(cx, true);
     const input = InputState.new({ value: task.name });
     input.on("submit", (_e, cx) => this.finish(cx, true));
@@ -143,8 +171,14 @@ export default class Todo extends View {
   row(task, t) {
     const time = short(task.done ? task.completed : task.created);
     const editing = this.editing && this.editing.task.at === task.at && this.editing.task.line === task.line;
+    const dragging = this.drag?.moved && this.drag.task.at === task.at;
     return h_flex().id(`todo-${task.at}`).w_full().px(10).py(5).gap(8).items_start()
       .hover((s) => s.bg(t.hover))
+      .when(dragging, (el) => el.opacity(0.4))
+      .when(!task.done && !editing, (el) => el.on_mouse_down("left", (e) => {
+        this.dragged = false;
+        this.drag = { task, y: e.position.y, moved: false, over: null };
+      }))
       .child(h_flex().id(`todo-check-${task.at}`).flex_shrink_0().mt(2).w(14).h(14).items_center().justify_center().rounded(3)
         .border_1().border_color(task.done ? t.done : t.input).bg(task.done ? t.done : t.background)
         .text_size(10).text_color(t.background).cursor_pointer()
@@ -168,13 +202,38 @@ export default class Todo extends View {
     // until asked for, then listed below, most recently completed first.
     const by = (key, dir) => (a, b) => (a[key] || "9").localeCompare(b[key] || "9") * dir || a.at - b.at;
     const open = this.tasks.filter((i) => !i.done).sort(by("created", 1));
+    const doing = open.filter((i) => i.doing);
+    const backlog = open.filter((i) => !i.doing);
     const done = this.tasks.filter((i) => i.done).sort(by("completed", -1));
-    const shown = this.showDone ? [...open, ...done] : open;
-    return v_flex().id("todo").track_focus(this.handle)
+    const moving = this.drag?.moved ? this.drag : null;
+    // A section: its heading and rows, and where a dragged task is dropped.
+    const section = (id, title, isDoing, rows, empty) => {
+      const target = moving && moving.task.doing !== isDoing;
+      const over = target && moving.over === id;
+      return v_flex().id(`todo-${id}`).flex_shrink_0().w_full().pb(6)
+        .border_1().border_color(over ? t.accent : t.popover).when(over, (el) => el.bg(t.hover))
+        .on_mouse_move((_e, cx) => { if (this.drag?.moved && this.drag.over !== id) { this.drag.over = id; cx.notify(); } })
+        .on_mouse_up("left", (_e, cx) => this.drop(cx, isDoing))
+        .child(div().px(10).pt(6).pb(2).text_size(11).font_semibold().text_color(t.dim).child(`${title} · ${rows.length}`))
+        .children(rows.map((i) => this.row(i, t)))
+        .when(rows.length === 0, (el) => el.child(div().px(10).py(5).text_color(t.dim).child(target ? "Drop here" : empty)));
+    };
+    return v_flex().id("todo").relative().track_focus(this.handle)
       .on_key_down((e, cx) => {
         if (e.key !== "escape") return;
-        if (this.editing) this.finish(cx, false); else this.dismiss();
+        if (this.drag) { this.drag = null; cx.notify(); }
+        else if (this.editing) this.finish(cx, false);
+        else this.dismiss();
         cx.stop_propagation();
+      })
+      .on_window_mouse_move((e, cx) => {
+        const drag = this.drag;
+        if (!drag) return;
+        if (e.pressed_button !== "left") { this.drag = null; if (drag.moved) cx.notify(); return; }
+        if (!drag.moved && Math.abs(e.position.y - drag.y) <= 4) return;
+        drag.moved = true;
+        drag.at = e.local_position; // where the pointer is in the dialog, for the row that follows it
+        cx.notify();
       })
       .size_full().min_h(0).bg(t.popover).text_size(12.5).text_color(t.foreground)
       .child(h_flex().flex_shrink_0().h(34).px(10).gap(8).items_center()
@@ -190,7 +249,16 @@ export default class Todo extends View {
         .child(Input.new(this.input).h(30).px(8).rounded(6).border_1()
           .border_color(this.inputFocused ? t.accent : t.input).bg(t.background).text_color(t.foreground)))
       .child(v_flex().id("todo-list").flex_1().min_h(0).overflow_y_scrollbar()
-        .children(shown.map((i) => this.row(i, t)))
-        .when(shown.length === 0, (el) => el.child(div().px(10).py(6).text_color(t.dim).child(done.length ? "Nothing open." : "Nothing yet."))));
+        .child(section("doing", "In progress", true, doing, "Drag a task here to start it."))
+        .child(section("backlog", "Backlog", false, backlog, "Nothing waiting."))
+        .when(this.showDone, (el) => el
+          .child(div().px(10).pt(6).pb(2).text_size(11).font_semibold().text_color(t.dim).child(`Done · ${done.length}`))
+          .children(done.map((i) => this.row(i, t)))))
+      // The dragged task, following the pointer. No id or handlers, so the
+      // section underneath still gets the release.
+      .when(!!moving?.at, (el) => el.child(h_flex().absolute().left(Math.max(4, Math.min(moving.at.x - 20, 150))).top(moving.at.y + 6)
+        .w(260).px(10).py(5).gap(8).items_center().rounded(6).border_1().border_color(t.accent).bg(t.raised).shadow_lg()
+        .child(div().flex_shrink_0().w(14).h(14).rounded(3).border_1().border_color(t.input).bg(t.background))
+        .child(div().flex_1().min_w(0).truncate().child(moving.task.name))));
   }
 }

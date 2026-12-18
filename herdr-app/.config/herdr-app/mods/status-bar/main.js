@@ -7,7 +7,7 @@ import { spaces, agents, theme, run, window, keys, home, readTextFile, watchFold
 
 // The todo list's file (mods/todo writes it; Obsidian may too).
 const VAULT = () => `${home()}/Documents/ht-vault`;
-const TODO_FILE = () => `${VAULT()}/daily_standup.md`;
+const TODO_FILE = () => `${VAULT()}/todo_list.md`;
 
 function formatShortcut(keys, mac) {
   const labels = mac
@@ -67,6 +67,7 @@ export default class WorkspaceStatus extends View {
 
   init(_props, cx) {
     this.open = 0;
+    this.doing = 0;
     this.completed = []; // each done task's completed date, "" when unknown
     cx.spawn(async (cx) => {
       for (;;) {
@@ -80,9 +81,12 @@ export default class WorkspaceStatus extends View {
   async count() {
     const text = (await readTextFile(TODO_FILE()).catch(() => null)) ?? "";
     this.open = 0;
+    this.doing = 0;
     this.completed = [];
     for (const line of text.split("\n")) {
-      if (line.startsWith("- [ ] ")) this.open++;
+      // An open task with a started time is in progress ("[/]" is the older mark).
+      if (line.startsWith("- [/] ") || (line.startsWith("- [ ] ") && line.includes(" | started: "))) this.doing++;
+      else if (line.startsWith("- [ ] ")) this.open++;
       else if (/^- \[[xX]\] /.test(line)) this.completed.push(/ \| completed: (\d{4}-\d\d-\d\d)/.exec(line)?.[1] ?? "");
     }
   }
@@ -92,10 +96,11 @@ export default class WorkspaceStatus extends View {
     const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
     const done = this.completed.filter(d => d === today).length;
     const open = this.open;
+    const doing = this.doing;
     return h_flex().id("todo").gap(6).items_center().cursor_pointer().hover(s => s.text_color(t.foreground))
       .on_click(() => run("mod.open", { name: "todo" }))
-      .child(div().text_color(open ? t.accent : t.dim).child("☑"))
-      .child(`${open} open`)
+      .child(div().text_color(open || doing ? t.accent : t.dim).child("☑"))
+      .child(`${doing} in progress · ${open} backlog`)
       .when(done > 0, el => el.child(div().text_color(t.dim).child(`· ${done} done today`)));
   }
 
