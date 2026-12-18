@@ -1,6 +1,12 @@
 # Place a copy of this config to $HOME/.aerospace.toml
 # After that, you can edit $HOME/.aerospace.toml to your liking
 
+config-version = 2
+
+# Workspaces kept alive even when empty. Config version 1 inferred these from
+# the keybindings; version 2 needs them listed. Keep in sync with the bindings.
+persistent-workspaces = ['0', '8', '9', 'B', 'C', 'G', 'M', 'S', 'T']
+
 # You can use it to add commands that run after login to macOS user session.
 # 'start-at-login' needs to be 'true' for 'after-login-command' to work
 # Available commands: https://nikitabobko.github.io/AeroSpace/commands
