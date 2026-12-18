@@ -9,7 +9,7 @@
   "font_ligatures": false,
   "ui_font": "JetBrains Mono",
   "minimum_contrast": 3,
-  "appearance": "light",
+  "appearance": "dark",
   "theme": {
     "light": "newsprint",
     "dark": "newsprint-dark"
