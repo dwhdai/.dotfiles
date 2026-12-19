@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Read subscription windows for Herdr. Never persist credentials or CLI input."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+HOME = Path.home()
+CACHE = HOME / ".cache/herdr-usage/claude.json"
+
+
+def window(raw, percent, reset):
+    if isinstance(raw, dict):
+        used, end = raw.get(percent), raw.get(reset)
+        if (type(used) in (int, float) and 0 <= used <= 100 and
+                type(end) in (int, float) and time.time() < end < time.time() + 8 * 86400):
+            return {"used": used, "end": end}
+
+
+def cached_windows():
+    try:
+        record = json.loads(CACHE.read_text())
+        return {key: window(record.get(key), "used", "end") for key in ("session", "week")}
+    except (FileNotFoundError, ValueError, AttributeError):
+        return {}
+
+
+def update_windows(record):
+    if not any(record.values()):
+        return
+    CACHE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Multiple Claude terminals publish partial snapshots concurrently. Lock
+    # a separate file because the cache inode changes on every atomic replace.
+    with CACHE.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        previous = cached_windows()
+        for key, old in previous.items():
+            new = record.get(key)
+            # Older terminals can replay lower readings for the same window.
+            if old and (not new or (old["end"] == new["end"] and old["used"] > new["used"])):
+                record[key] = old
+        with tempfile.NamedTemporaryFile(mode="w", dir=CACHE.parent, delete=False) as f:
+            json.dump(record, f)
+        os.replace(f.name, CACHE)
+
+
+def statusline():
+    data = sys.stdin.buffer.read()
+    try:
+        limits = json.loads(data).get("rate_limits") or {}
+        record = {key: window(limits.get(name), "used_percentage", "resets_at")
+                  for key, name in (("session", "five_hour"), ("week", "seven_day"))}
+        update_windows(record)
+    except (ValueError, AttributeError, OSError):
+        pass
+    command = shutil.which("ccstatusline") or HOME / "Library/pnpm/bin/ccstatusline"
+    if Path(command).is_file():
+        return subprocess.run([command], input=data).returncode
+    if shutil.which("npx"):
+        return subprocess.run(["npx", "-y", "ccstatusline@latest"], input=data).returncode
+    return 0
+
+
+def claude():
+    record = cached_windows()
+    if not record.get("session") and (not record.get("week") or time.time() - CACHE.stat().st_mtime > 900):
+        return
+    auth = json.loads(subprocess.check_output(["claude", "auth", "status", "--json"],
+                                             stderr=subprocess.DEVNULL, timeout=5))
+    if auth.get("loggedIn") and auth.get("subscriptionType") not in (None, "", "free"):
+        return record
+
+
+def timed_out(*_):
+    raise TimeoutError()
+
+
+def codex():
+    proc = subprocess.Popen(["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True, cwd=HOME)
+
+    def request(method, params, index):
+        print(json.dumps(dict(method=method, params=params, id=index)), file=proc.stdin, flush=True)
+        for line in proc.stdout:
+            msg = json.loads(line)
+            if msg.get("id") == index:
+                return msg.get("result") or {}
+        return {}
+
+    # Leave time for cleanup before Herdr's 15-second exec timeout.
+    signal.signal(signal.SIGALRM, timed_out)
+    signal.alarm(12)
+    try:
+        request("initialize", {"clientInfo": {"name": "herdr_usage", "version": "1"}}, 1)
+        print('{"method":"initialized"}', file=proc.stdin, flush=True)
+        account = request("account/read", {"refreshToken": False}, 2).get("account") or {}
+        if account.get("type") != "chatgpt" or account.get("planType") == "free":
+            return
+        result = request("account/rateLimits/read", None, 3)
+        limits = (result.get("rateLimitsByLimitId") or {}).get("codex") or result.get("rateLimits") or {}
+        if (limits.get("planType") or account.get("planType")) in (None, "free", "unknown"):
+            return
+        rows = {}
+        for key in ("primary", "secondary"):
+            raw = limits.get(key) or {}
+            minutes = raw.get("windowDurationMins")
+            if minutes == 10080:
+                rows["week"] = window(raw, "usedPercent", "resetsAt")
+            elif minutes and 0 < minutes <= 1440:
+                rows["session"] = window(raw, "usedPercent", "resetsAt")
+        return rows
+    finally:
+        signal.alarm(0)
+        proc.terminate()
+        try:
+            proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["statusline"]:
+        sys.exit(statusline())
+    providers = {"claude": claude, "codex": codex}
+    if len(sys.argv) != 2 or sys.argv[1] not in providers:
+        sys.exit("Usage: herdr-usage claude|codex|statusline")
+    try:
+        print(json.dumps(providers[sys.argv[1]]()))
+    except (OSError, ValueError, subprocess.SubprocessError, AttributeError, TypeError):
+        print("null")
