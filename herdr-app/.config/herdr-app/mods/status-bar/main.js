@@ -2,8 +2,6 @@
 // in the middle of the bar: open tasks and those completed today, read from
 // the list's Markdown file. A click there opens the todo dialog.
 import { View, div, svg } from "gpui-kit";
-import { usageCard, fetchUsage } from "./usage.js";
-import { checking } from "herdr";
 import { h_flex } from "gpui-base";
 import { spaces, agents, theme, run, window, keys, home, readTextFile, watchFolder } from "herdr";
 
@@ -68,21 +66,6 @@ export default class WorkspaceStatus extends View {
   }
 
   init(_props, cx) {
-    this.usage = {};
-    this.hoverState = {};
-    if (!checking()) {
-      for (const provider of ["claude", "codex"]) {
-        cx.spawn(async (cx) => {
-          for (;;) {
-            if (window()?.visible) {
-              this.usage[provider] = await fetchUsage(provider);
-              cx.notify();
-            }
-            await cx.sleep(60000);
-          }
-        });
-      }
-    }
     this.open = 0;
     this.doing = 0;
     this.completed = []; // each done task's completed date, "" when unknown
@@ -123,7 +106,6 @@ export default class WorkspaceStatus extends View {
 
   render() {
     const t = theme();
-    const usage = usageCard(t, this.usage, this.hoverState);
     const space = spaces().find(s => s.active);
     const list = agents();
     const needs = list.filter(a => a.status === "blocked").length;
@@ -136,8 +118,7 @@ export default class WorkspaceStatus extends View {
         .child(h_flex().gap(6).items_center().child(div().size(6).rounded(3).bg(t.dim)).child(`${list.length} ${list.length === 1 ? "agent" : "agents"}`)
           .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`)))))
       .child(this.todo(t))
-      .child(h_flex().flex_1().min_w(0).justify_end().items_center().gap(14)
-        .when(Boolean(usage), el => el.child(usage))
+      .child(h_flex().flex_1().min_w(0).justify_end()
         .child(div().id("palette").text_color(t.dim).on_click(() => run("app.palette")).child(this.hint(t))));
   }
 }
