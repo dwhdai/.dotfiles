@@ -10,7 +10,7 @@
   "model": "opus",
   "statusLine": {
     "type": "command",
-    "command": "\"$HOME/.dotfiles/scripts/herdr-usage\" statusline",
+    "command": "npx -y ccstatusline@latest",
     "padding": 0,
     "refreshInterval": 10
   },
