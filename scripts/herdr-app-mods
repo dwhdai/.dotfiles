@@ -1,11 +1,39 @@
 #!/bin/sh
-# Install or upgrade the Herdr app mods the main-copy layout uses (their code
-# is downloaded, not kept in this repo). Run with the Herdr app open; keys and
+# Install or upgrade the Herdr app mods the layouts use (their code is
+# downloaded, not kept in this repo). Run with the Herdr app open; keys and
 # layout edits are already in the repo, and the installers leave them as they are.
+#
+# Every mod is pinned to a version that was security-reviewed. To upgrade one,
+# review the diff from its pinned commit to the new one, then bump the pins
+# below. For a release bundle, also bump its SHA-256s: read them from the
+# release's .sha256 files and check that github-actions[bot] uploaded the assets.
 set -eu
 
-herdr-app status >/dev/null 2>&1 || { echo "herdr-app-mods: open the Herdr app first" >&2; exit 1; }
+# Reviewed 2026-12-20.
+NVIM_REPO=ChmaraX/herdr-nvim
+NVIM_VERSION=v1.4.0
+NVIM_COMMIT=3c0fe1281c4983d29c92aa6f0973f765da0cc13a
+NVIM_SHA256_AARCH64=9d30a808447c3fbf557e32747601c9de5828eb61d1d2104ff60d5a92cf5cf872
+NVIM_SHA256_X86_64=9e0921d948acdf3b063af17b6a753ab42214eb0bb1035f129855400d041be9b4
 
+GITVIEW_REPO=ChmaraX/herdr-gitview
+GITVIEW_VERSION=v0.7.0
+GITVIEW_COMMIT=0d72b22a492416395e5bee6e0b4174acc63a7603
+GITVIEW_SHA256_AARCH64=9f7b76979db577b6b4e9c114f65a7cd7c3f6c614fb0513d0c6801bfc0b66b06d
+GITVIEW_SHA256_X86_64=0a25ad6485b9edc739d2290e5a048c53e28619edf2f84713c8b9069640d3ca51
+
+CRITTERS_REPO=izerozlu/herdr-critters
+CRITTERS_COMMIT=a4799c7a10a85423a917f4f6aa881f6f9eb84d91 # v0.1.1
+
+USAGE_LIMITS_REPO=nozikov/herdr-usage-limits
+USAGE_LIMITS_COMMIT=9d71b43017e1e081a3d1f0c56cffdf78f71b1464
+
+die() { echo "herdr-app-mods: $*" >&2; exit 1; }
+
+herdr-app status >/dev/null 2>&1 || die "open the Herdr app first"
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+home=${HERDR_APP_HOME:-$HOME/.config/herdr-app}
 tmp=$(mktemp -d)
 
 # launchd can load herdr-app's checker job without starting it, and the
@@ -21,15 +49,66 @@ kicker=$!
 trap 'kill "$kicker" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 
-curl -fsSL https://raw.githubusercontent.com/ChmaraX/herdr-nvim/main/install.sh | sh -s -- --app
-curl -fsSL https://raw.githubusercontent.com/ChmaraX/herdr-gitview/main/install.sh | sh -s -- --app
+case $(uname -m) in
+  arm64) arch=aarch64 ;;
+  x86_64) arch=x86_64 ;;
+  *) die "no pinned bundles for $(uname -m)" ;;
+esac
+
+# A repo's files at one commit, without its history
+checkout() {
+  git init -q "$tmp/$2"
+  git -C "$tmp/$2" fetch -q --depth 1 "https://github.com/$1" "$3"
+  git -C "$tmp/$2" checkout -q FETCH_HEAD
+}
+
+# herdr-nvim and gitview ship prebuilt app bundles: check the download against
+# the pinned SHA-256 (not the release's own .sha256, which a changed release
+# would change too), then hand it to the installer from the pinned commit.
+install_bundle() { # repo version commit asset-prefix sha256
+  bundle="$tmp/$4-app-$arch-apple-darwin.tar.gz"
+  curl -fsSL "https://github.com/$1/releases/download/$2/${bundle##*/}" -o "$bundle"
+  [ "$(shasum -a 256 "$bundle" | cut -d' ' -f1)" = "$5" ] || die "${bundle##*/} does not match its pinned SHA-256; nothing installed"
+  echo "$5" >"$bundle.sha256"
+  curl -fsSL "https://raw.githubusercontent.com/$1/$3/install.sh" | sh -s -- --app --bundle "$bundle"
+}
+
+if [ "$arch" = aarch64 ]; then
+  install_bundle "$NVIM_REPO" "$NVIM_VERSION" "$NVIM_COMMIT" herdr-nvim "$NVIM_SHA256_AARCH64"
+  install_bundle "$GITVIEW_REPO" "$GITVIEW_VERSION" "$GITVIEW_COMMIT" herdr-gitview "$GITVIEW_SHA256_AARCH64"
+else
+  install_bundle "$NVIM_REPO" "$NVIM_VERSION" "$NVIM_COMMIT" herdr-nvim "$NVIM_SHA256_X86_64"
+  install_bundle "$GITVIEW_REPO" "$GITVIEW_VERSION" "$GITVIEW_COMMIT" herdr-gitview "$GITVIEW_SHA256_X86_64"
+fi
 
 # herdr-critters has no release installer: run its repo's own install.sh
-git clone -q --depth 1 https://github.com/izerozlu/herdr-critters "$tmp/herdr-critters"
+checkout "$CRITTERS_REPO" herdr-critters "$CRITTERS_COMMIT"
 sh "$tmp/herdr-critters/install.sh"
 
+# usage-limits: a plain copy, since Herdr won't load a mod's icons through a symlink
+checkout "$USAGE_LIMITS_REPO" herdr-usage-limits "$USAGE_LIMITS_COMMIT"
+mkdir -p "$home/mods/usage-limits"
+rsync -a --delete --exclude test --exclude jsconfig.json --exclude '*.d.ts' \
+  "$tmp/herdr-usage-limits/mods/usage-limits/" "$home/mods/usage-limits/"
+herdr-app check "$home/mods/usage-limits"
+
+# The installers save keys.json and layouts by renaming a new file over the
+# old one, which turns a Stow symlink into a plain copy. Move any such copy
+# back into the repo, where its changes show up as a diff to review, and relink.
+relink=
+for f in "$repo/herdr-app/.config/herdr-app/keys.json" "$repo"/herdr-app/.config/herdr-app/layouts/*.json; do
+  [ "$home" = "$HOME/.config/herdr-app" ] || break
+  target="$home/${f#"$repo/herdr-app/.config/herdr-app/"}"
+  [ -f "$target" ] && [ ! -L "$target" ] || continue
+  cp "$target" "$f"
+  rm "$target"
+  relink=1
+  echo "herdr-app-mods: ${target#"$home/"} was replaced; its content is now in the repo"
+done
+[ -z "$relink" ] || stow -d "$repo" -R herdr-app
+
 # critters' palettes are fixed: default to the edo look, on the newsprint theme's paper
-themes="${HERDR_APP_HOME:-$HOME/.config/herdr-app}/mods/herdr-critters/themes"
+themes="$home/mods/herdr-critters/themes"
 sed -i '' 's/DEFAULT_THEME = "retro"/DEFAULT_THEME = "edo"/' "$themes/index.js"
 sed -i '' 's/bg: "#efe6d0"/bg: "#e0d9c8"/' "$themes/edo/theme.js"
 

@@ -80,5 +80,9 @@
     "cmd-left": "send:\u0001",
     "cmd-right": "send:\u0005",
     "cmd-backspace": "send:\u0015"
+  },
+  "layout:critters": {
+    "cmd-shift-c": "pane-collapse.collapse",
+    "cmd-shift-e": "pane-collapse.expand"
   }
 }
