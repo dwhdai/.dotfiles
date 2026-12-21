@@ -26,6 +26,7 @@ cask "claude"
 cask "orbstack"
 cask "ngrok"
 cask "bluesnooze"
+cask "openwhispr"
 
 # Brews
 brew "curl"
