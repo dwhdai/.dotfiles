@@ -95,9 +95,10 @@ herdr-app check "$home/mods/usage-limits"
 # The installers save keys.json and layouts by renaming a new file over the
 # old one, which turns a Stow symlink into a plain copy. Move any such copy
 # back into the repo, where its changes show up as a diff to review, and relink.
+# Skipped when Stow linked the whole folder: the installers then write to the repo.
 relink=
 for f in "$repo/herdr-app/.config/herdr-app/keys.json" "$repo"/herdr-app/.config/herdr-app/layouts/*.json; do
-  [ "$home" = "$HOME/.config/herdr-app" ] || break
+  [ "$home" = "$HOME/.config/herdr-app" ] && [ ! -L "$home" ] || break
   target="$home/${f#"$repo/herdr-app/.config/herdr-app/"}"
   [ -f "$target" ] && [ ! -L "$target" ] || continue
   cp "$target" "$f"
